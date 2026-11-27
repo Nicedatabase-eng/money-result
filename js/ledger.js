@@ -24,6 +24,10 @@
 
   var playersLoaded = false;   // ได้รายชื่อมาแล้ว (จาก cache หรือ server)
 
+  // การ์ดที่ขยายอยู่ (key = ชื่อผู้เล่น) — ค่าเริ่มต้นย่อทุกใบ กันนิ้วลั่นโดนปุ่มเติมเงินตอนเลื่อนจอ
+  // ไม่เก็บลงร่าง: เปิดหน้าใหม่ทุกครั้งจะกลับมาย่อหมด
+  var openCards = {};
+
   /* ============================ helpers ============================ */
 
   function newRow(name) {
@@ -160,6 +164,8 @@
   function jumpTo(i) {
     var card = MR.el('article[data-idx="' + i + '"]');
     if (!card) return;
+    // แตะชื่อ = ตั้งใจจะกรอกของคนนี้ จึงขยายการ์ดให้เลย
+    setCardOpen(card, true);
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
     // กะพริบกรอบให้รู้ว่ามาถึงการ์ดไหน (ลบคลาสก่อนเพื่อให้กดซ้ำแล้วเล่นใหม่ได้)
     card.classList.remove('card-flash');
@@ -180,31 +186,43 @@
         return '<button type="button" class="btn btn-add" data-add="' + m + '">+' + MR.fmt(m) + '</button>';
       }).join('');
 
+      var open = !!openCards[row.name];
+
       return '' +
-      '<article class="card player-card" data-idx="' + i + '">' +
-        '<div class="flex items-start justify-between gap-3">' +
-          '<div class="min-w-0">' +
-            '<h3 class="font-semibold truncate">' + safeName + '</h3>' +
-            '<p class="text-xs text-muted mt-0.5 num" data-buyinfo></p>' +
-          '</div>' +
-          '<div class="text-right shrink-0">' +
-            '<div class="text-[11px] text-muted">สุทธิ</div>' +
-            '<div class="text-xl font-semibold num" data-net>0</div>' +
-            '<div class="text-[11px] num" data-adjnote hidden></div>' +
-          '</div>' +
-        '</div>' +
+      '<article class="card player-card" data-idx="' + i + '" data-open="' + open + '">' +
+        // หัวการ์ด = ปุ่มย่อ/ขยาย (ตอนย่อไม่มีปุ่มเติมเงินให้นิ้วลั่นโดน)
+        '<button type="button" class="card-toggle" data-toggle aria-expanded="' + open + '" ' +
+                'aria-controls="body-' + i + '">' +
+          '<span class="min-w-0 flex-1">' +
+            '<span class="block font-semibold truncate">' + safeName + '</span>' +
+            '<span class="block text-xs text-muted mt-0.5 num" data-buyinfo></span>' +
+          '</span>' +
+          '<span class="text-right shrink-0">' +
+            '<span class="block text-[11px] text-muted">สุทธิ</span>' +
+            '<span class="block text-xl font-semibold num" data-net>0</span>' +
+            '<span class="block text-[11px] num" data-adjnote hidden></span>' +
+          '</span>' +
+          '<span class="card-caret" aria-hidden="true">' +
+            '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" ' +
+                 'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
+              '<path d="M5 7.5l5 5 5-5"/></svg>' +
+          '</span>' +
+          '<span class="sr-only" data-toggle-label>' + (open ? 'ย่อ' : 'ขยาย') + '</span>' +
+        '</button>' +
 
-        '<div class="grid gap-2 mt-3" style="grid-template-columns:repeat(auto-fit,minmax(88px,1fr))" ' +
-             'role="group" aria-label="เติมเงินระหว่างเกมของ ' + safeName + '">' +
-          mult +
-        '</div>' +
-        '<div class="flex flex-wrap gap-1.5 mt-2" data-chips hidden></div>' +
+        '<div id="body-' + i + '" data-body' + (open ? '' : ' hidden') + '>' +
+          '<div class="grid gap-2 mt-3" style="grid-template-columns:repeat(auto-fit,minmax(88px,1fr))" ' +
+               'role="group" aria-label="เติมเงินระหว่างเกมของ ' + safeName + '">' +
+            mult +
+          '</div>' +
+          '<div class="flex flex-wrap gap-1.5 mt-2" data-chips hidden></div>' +
 
-        '<div class="mt-3 pt-3 border-t border-line flex items-center gap-3">' +
-          '<label class="text-xs text-muted shrink-0" for="cash-' + i + '">เงินคงเหลือ<br>ท้ายสุด</label>' +
-          '<input id="cash-' + i + '" class="field field-lg num flex-1" data-cashout type="text" ' +
-                 'inputmode="decimal" placeholder="0" value="' +
-                 (row.cashOut ? MR.round2(row.cashOut) : '') + '">' +
+          '<div class="mt-3 pt-3 border-t border-line flex items-center gap-3">' +
+            '<label class="text-xs text-muted shrink-0" for="cash-' + i + '">เงินคงเหลือ<br>ท้ายสุด</label>' +
+            '<input id="cash-' + i + '" class="field field-lg num flex-1" data-cashout type="text" ' +
+                   'inputmode="decimal" placeholder="0" value="' +
+                   (row.cashOut ? MR.round2(row.cashOut) : '') + '">' +
+          '</div>' +
         '</div>' +
       '</article>';
     }).join('');
@@ -214,8 +232,25 @@
     state.rows.forEach(function (_, i) { renderChips(i); });
   }
 
+  /** ย่อ/ขยายการ์ดผู้เล่นใบเดียว โดยไม่ต้อง render ใหม่ทั้งหมด */
+  function setCardOpen(card, open) {
+    var i = parseInt(card.getAttribute('data-idx'), 10);
+    var row = state.rows[i];
+    if (!row) return;
+    if (open) openCards[row.name] = true; else delete openCards[row.name];
+    card.setAttribute('data-open', open ? 'true' : 'false');
+    MR.el('[data-body]', card).hidden = !open;
+    MR.el('[data-toggle]', card).setAttribute('aria-expanded', open ? 'true' : 'false');
+    MR.el('[data-toggle-label]', card).textContent = open ? 'ย่อ' : 'ขยาย';
+    refresh();   // ข้อความสรุปบนหัวการ์ดตอนย่อ/ขยายไม่เหมือนกัน
+  }
+
   function bindRow(card) {
     var i = parseInt(card.getAttribute('data-idx'), 10);
+
+    MR.el('[data-toggle]', card).addEventListener('click', function () {
+      setCardOpen(card, card.getAttribute('data-open') !== 'true');
+    });
 
     MR.els('[data-add]', card).forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -434,8 +469,11 @@
       var card = MR.el('article[data-idx="' + i + '"]');
       if (card) {
         var rb = rebuyTotal(row);
+        var collapsed = card.getAttribute('data-open') !== 'true';
+        // ตอนย่อไม่เห็นช่องกรอก จึงบอกเงินคงเหลือไว้บนหัวการ์ดแทน
         MR.el('[data-buyinfo]', card).textContent =
-          'Buy In ' + MR.fmt(state.buyIn) + (rb ? ' + เติม ' + MR.fmt(rb) : '') + ' = ' + MR.fmt(tb);
+          'Buy In ' + MR.fmt(state.buyIn) + (rb ? ' + เติม ' + MR.fmt(rb) : '') + ' = ' + MR.fmt(tb) +
+          (collapsed && MR.num(row.cashOut) ? ' · เหลือ ' + MR.fmt(row.cashOut) : '');
 
         var netEl = MR.el('[data-net]', card);
         netEl.textContent = MR.signed(net);

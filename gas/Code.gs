@@ -26,7 +26,9 @@ var CONFIG = {
   TIMEZONE: 'Asia/Bangkok',
   SHEETS: {
     PLAYERS: 'Players',
-    RECORDS: 'Records'
+    RECORDS: 'Records',
+    // ชีตสรุปให้คนทั่วไปเปิดดู — สร้างใหม่ทั้งชีตอัตโนมัติจาก Records (อย่าแก้ในชีตนี้)
+    SUMMARY: 'สรุปรายวัน'
   }
 };
 
@@ -52,9 +54,26 @@ function setup() {
   players.setColumnWidth(2, 180);
   records.setColumnWidth(3, 160);
 
+  rebuildSummary_();
+
   SpreadsheetApp.getActiveSpreadsheet().toast(
-    'สร้างชีต Players และ Records เรียบร้อย', 'Money Result', 5);
+    'สร้างชีต Players, Records และ ' + CONFIG.SHEETS.SUMMARY + ' เรียบร้อย', 'Money Result', 5);
   return 'OK';
+}
+
+/** เมนูในไฟล์ Sheet — ไว้กดสร้างชีตสรุปใหม่หลังแก้/ลบแถวในชีต Records ด้วยมือ */
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('💰 Money Result')
+    .addItem('อัปเดตชีต ' + CONFIG.SHEETS.SUMMARY, 'menuRebuildSummary')
+    .addToUi();
+}
+
+function menuRebuildSummary() {
+  markDataChanged_(true);   // อาจมีการลบแถวด้วยมือ — ให้เว็บโหลดทั้งหมดใหม่ด้วย
+  rebuildSummary_();
+  SpreadsheetApp.getActiveSpreadsheet().toast(
+    'อัปเดตชีต ' + CONFIG.SHEETS.SUMMARY + ' เรียบร้อย', 'Money Result', 4);
 }
 
 /* ============================================================================
@@ -288,10 +307,15 @@ function markDataChanged_(manual) {
 /**
  * Simple trigger — ทำงานเองเมื่อมีคนแก้ค่าในชีตด้วยมือ ให้ cache ถูกล้าง
  * และให้หน้าสรุปผลของทุกคนโหลดทั้งหมดใหม่ในครั้งถัดไป
- * (การลบทั้งแถวไม่ปลุก onEdit — กรณีนั้นให้กด ↻ ที่หน้าสรุปผลหนึ่งครั้ง)
+ * (การลบทั้งแถวไม่ปลุก onEdit — กรณีนั้นให้กด ↻ ที่หน้าสรุปผล หรือเมนู 💰 Money Result ในชีต)
+ *
+ * ถ้าแก้ในชีต Records → สร้างชีตสรุปรายวันใหม่ให้ตรงกันด้วย
  */
-function onEdit() {
+function onEdit(e) {
   try { markDataChanged_(true); } catch (err) { /* ไม่มีสิทธิ์ใน simple trigger ก็ข้ามไป */ }
+  try {
+    if (e && e.range && e.range.getSheet().getName() === CONFIG.SHEETS.RECORDS) rebuildSummary_();
+  } catch (err) { /* ข้ามไป — กดเมนูอัปเดตเองได้ */ }
 }
 
 function cacheGetJson_(key) {
@@ -350,7 +374,10 @@ function recordKey_(r) {
  * และถ้ามีการแก้ชีตด้วยมือหลังจากที่เว็บโหลดทั้งหมดครั้งล่าสุด (editVersion ไม่ตรง) ก็ส่งทั้งหมดเช่นกัน
  */
 function sync_(p) {
-  var snap = snapshot_(String(p.fresh || '') === '1');
+  var fresh = String(p.fresh || '') === '1';
+  var snap = snapshot_(fresh);
+  // ปุ่ม ↻ มักกดหลังแก้/ลบแถวในชีตด้วยมือ — ถือโอกาสสร้างชีตสรุปใหม่ให้ตรงกันด้วย
+  if (fresh) safeRebuildSummary_(snap.records, true);
   var recs = snap.records;
   var last = recs.length ? recs[recs.length - 1] : null;
   var editVersion = editVersion_();
@@ -485,10 +512,210 @@ function saveSession_(p) {
     sheet.getRange(startRow, 1, values.length, HEADERS.RECORDS.length).setValues(values);
     markDataChanged_();
 
+    // ทำในล็อก กันสองเครื่องเขียนชีตสรุปทับกันกลางทาง
+    // อ่านผ่าน snapshot_ → ได้ cache ของเวอร์ชันใหม่ไปด้วย (หน้าสรุปผลที่เปิดถัดไปจะเร็วขึ้น)
+    // พังก็ไม่เป็นไร ข้อมูลหลักบันทึกลง Records ไปแล้ว
+    safeRebuildSummary_(snapshot_(false).records, false);
+
     return { sessionId: sessionId, date: date, saved: values.length };
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ============================================================================
+ * ชีตสรุปรายวัน — ให้คนทั่วไปเปิดดูได้ง่าย ๆ (เห็นแค่ยอดสุทธิ ไม่มี Buy In)
+ *
+ *   แถว = วัน (ใหม่ → เก่า), คอลัมน์ = ผู้เล่น (เรียงตามยอดสะสมมาก → น้อย)
+ *   บวก = พื้นฟ้า, ลบ = พื้นแดง (คู่สีเดียวกับในแอป — คนตาบอดสีแยกได้),
+ *   ช่องเทา = วันนั้นไม่ได้เล่น
+ *
+ * สร้างใหม่ทั้งชีตทุกครั้ง: หลังบันทึก, หลังแก้ชีต Records ด้วยมือ (onEdit),
+ * ตอนกด ↻ ในหน้าสรุปผล และจากเมนู 💰 Money Result ในไฟล์ Sheet
+ * ========================================================================== */
+
+var SUMMARY_TOP = 3;   // แถวหัวตาราง (แถว 1 = ชื่อ, แถว 2 = คำอธิบาย)
+
+var SUMMARY_COLORS = {
+  headBg: '#2b2b29', headInk: '#ffffff',
+  totalLabelBg: '#fff4d6', totalLabelInk: '#5c3d00',
+  posBg: '#dceafb', posInk: '#1c5cab',
+  negBg: '#fbe1e1', negInk: '#b3261e',
+  posStrongBg: '#b5d2f5', posStrongInk: '#0f3d75',
+  negStrongBg: '#f5b8b8', negStrongInk: '#8c1d18',
+  zeroBg: '#ffffff', zeroInk: '#52514e',
+  emptyBg: '#f1f1ef',
+  dateBg: '#ffffff', dateInk: '#0b0b0b',
+  grid: '#d6d5cf', month: '#7a7973',
+  note: '#6b6a65'
+};
+
+var TH_MONTHS_ = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+                  'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+var TH_DAYS_ = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+
+/** "2026-11-27" → "27 พ.ย. 69 (ศ.)" — รูปแบบเดียวกับในแอป + วันในสัปดาห์ */
+function thaiDateLabel_(iso) {
+  var y = parseInt(iso.slice(0, 4), 10);
+  var m = parseInt(iso.slice(5, 7), 10);
+  var d = parseInt(iso.slice(8, 10), 10);
+  var wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return d + ' ' + TH_MONTHS_[m - 1] + ' ' + String((y + 543) % 100).padStart(2, '0') +
+         ' (' + TH_DAYS_[wd] + ')';
+}
+
+/**
+ * แปลง Records เป็นตาราง (ไม่แตะชีต — แยกไว้ให้ทดสอบได้)
+ * @returns {{players: string[], totals: number[], days: {date: string, count: number, nets: (number|null)[]}[]}}
+ */
+function summaryModel_(records) {
+  var byDate = {};
+  var totals = {};
+  records.forEach(function (r) {
+    if (!byDate[r.date]) byDate[r.date] = {};
+    // วันเดียวกันควรมีคนละแถว แต่ถ้ามีคนแก้ชีตจนซ้ำ ก็รวมให้
+    byDate[r.date][r.player] = round2_((byDate[r.date][r.player] || 0) + toNumber_(r.net));
+    totals[r.player] = round2_((totals[r.player] || 0) + toNumber_(r.net));
+  });
+
+  var players = Object.keys(totals).sort(function (a, b) {
+    return totals[b] - totals[a] || a.localeCompare(b, 'th');
+  });
+
+  var days = Object.keys(byDate).sort().reverse().map(function (date) {
+    var row = byDate[date];
+    return {
+      date: date,
+      count: Object.keys(row).length,
+      nets: players.map(function (p) {
+        return Object.prototype.hasOwnProperty.call(row, p) ? row[p] : null;
+      })
+    };
+  });
+
+  return { players: players, totals: players.map(function (p) { return totals[p]; }), days: days };
+}
+
+/**
+ * ห่อไว้ไม่ให้ชีตสรุปพังแล้วลากการบันทึก/โหลดข้อมูลพังตามไปด้วย
+ * @param {boolean} needLock true = ยังไม่ได้ถือล็อก (saveSession_ ถือล็อกอยู่แล้วจึงส่ง false)
+ */
+function safeRebuildSummary_(records, needLock) {
+  var lock = null;
+  try {
+    if (needLock) {
+      lock = LockService.getScriptLock();
+      if (!lock.tryLock(5000)) return;   // มีคนกำลังบันทึกอยู่ — เดี๋ยวเขาสร้างชีตสรุปให้เอง
+    }
+    rebuildSummary_(records);
+  } catch (err) {
+    console.warn('rebuildSummary_: ' + err);
+  } finally {
+    if (lock) lock.releaseLock();
+  }
+}
+
+function rebuildSummary_(records) {
+  var C = SUMMARY_COLORS;
+  var model = summaryModel_(records || readRecords_());
+  var nCols = 2 + model.players.length;
+  var nRows = SUMMARY_TOP + 1 + model.days.length;   // หัวตาราง + แถวรวม + รายวัน
+  var ss = getSpreadsheet_();
+  var sheet = ss.getSheetByName(CONFIG.SHEETS.SUMMARY);
+  if (!sheet) {
+    // ไว้เป็นแท็บแรก — คนเปิดไฟล์มาจะเจอชีตนี้ก่อน
+    sheet = ss.insertSheet(CONFIG.SHEETS.SUMMARY, 0);
+    // คนที่มีสิทธิ์แก้ไฟล์จะเห็นคำเตือนก่อนแก้ชีตนี้ (สคริปต์ยังเขียนได้ตามปกติ)
+    sheet.protect().setDescription('สร้างอัตโนมัติจาก Records').setWarningOnly(true);
+  }
+  var lastCols = Math.max(nCols, 6);   // แถวคำอธิบายสีใช้ถึงคอลัมน์ F
+
+
+  // ล้างของเก่าทั้งหมด (ค่า + สี + เส้น) แล้วขยายชีตให้พอ
+  sheet.clear();
+  if (sheet.getMaxColumns() < lastCols) sheet.insertColumnsAfter(sheet.getMaxColumns(), lastCols - sheet.getMaxColumns());
+  if (sheet.getMaxRows() < nRows + 1) sheet.insertRowsAfter(sheet.getMaxRows(), nRows + 1 - sheet.getMaxRows());
+
+  // ---- แถว 1–2: ชื่อ + คำอธิบายสี ----
+  // ข้อความยาววางไว้ฝั่งคอลัมน์ C เป็นต้นไป เพราะข้อความในคอลัมน์ที่ตรึงไว้ล้นข้ามเส้นตรึงไม่ได้
+  sheet.getRange(1, 1).setValue('💰 สรุปยอดรายวัน')
+       .setFontSize(14).setFontWeight('bold');
+  sheet.getRange(1, 3).setValue('อัปเดตล่าสุด ' +
+       Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'd/M/yyyy HH:mm') +
+       '  ·  ชีตนี้สร้างอัตโนมัติจากชีต Records — แก้ในชีตนี้แล้วจะถูกเขียนทับ')
+       .setFontColor(C.note).setFontSize(9);
+  sheet.getRange(2, 1, 1, 6)
+       .setValues([['ยอดสุทธิของแต่ละวัน', '', '+ ได้', '− เสีย', 'ไม่ได้เล่น', '']])
+       .setBackgrounds([['#ffffff', '#ffffff', C.posBg, C.negBg, C.emptyBg, '#ffffff']])
+       .setFontColors([[C.note, C.note, C.posInk, C.negInk, C.zeroInk, C.note]])
+       .setHorizontalAlignments([['left', 'left', 'center', 'center', 'center', 'left']])
+       .setFontSize(9);
+
+  if (!model.days.length) {
+    sheet.getRange(SUMMARY_TOP, 1).setValue('ยังไม่มีข้อมูล').setFontColor(C.note);
+    return;
+  }
+
+  // ---- ตาราง: หัว + แถวรวม + รายวัน — เขียนทีเดียวทั้งก้อน (เร็วกว่าทีละช่องมาก) ----
+  var values = [], bg = [], ink = [], weight = [], align = [], fmt = [];
+  var NUM = '+#,##0;-#,##0;0';
+
+  function push(v, b, k, w, a, f) { values.push(v); bg.push(b); ink.push(k); weight.push(w); align.push(a); fmt.push(f); }
+  function fill(n, x) { var a = []; for (var i = 0; i < n; i++) a.push(x); return a; }
+
+  push(['วันที่', 'คน'].concat(model.players),
+       fill(nCols, C.headBg), fill(nCols, C.headInk), fill(nCols, 'bold'),
+       ['left', 'center'].concat(fill(model.players.length, 'center')), fill(nCols, '@'));
+
+  push(['รวมทั้งหมด', model.days.length + ' วัน'].concat(model.totals),
+       [C.totalLabelBg, C.totalLabelBg].concat(model.totals.map(function (n) {
+         return n > 0 ? C.posStrongBg : n < 0 ? C.negStrongBg : C.zeroBg; })),
+       [C.totalLabelInk, C.totalLabelInk].concat(model.totals.map(function (n) {
+         return n > 0 ? C.posStrongInk : n < 0 ? C.negStrongInk : C.zeroInk; })),
+       fill(nCols, 'bold'),
+       ['left', 'center'].concat(fill(model.players.length, 'right')),
+       ['@', '@'].concat(fill(model.players.length, NUM)));
+
+  model.days.forEach(function (d) {
+    push([thaiDateLabel_(d.date), d.count].concat(d.nets.map(function (n) { return n === null ? '' : n; })),
+         [C.dateBg, C.dateBg].concat(d.nets.map(function (n) {
+           return n === null ? C.emptyBg : n > 0 ? C.posBg : n < 0 ? C.negBg : C.zeroBg; })),
+         [C.dateInk, C.zeroInk].concat(d.nets.map(function (n) {
+           return n === null ? C.zeroInk : n > 0 ? C.posInk : n < 0 ? C.negInk : C.zeroInk; })),
+         ['normal', 'normal'].concat(d.nets.map(function (n) { return n ? 'bold' : 'normal'; })),
+         ['left', 'center'].concat(fill(model.players.length, 'right')),
+         ['@', '0'].concat(fill(model.players.length, NUM)));
+  });
+
+  var table = sheet.getRange(SUMMARY_TOP, 1, values.length, nCols);
+  // ตั้งรูปแบบก่อนใส่ค่า — กัน Sheets แปลงข้อความวันที่/ชื่อเป็นชนิดอื่นเอง
+  table.setNumberFormats(fmt);
+  table.setValues(values);
+  table.setBackgrounds(bg);
+  table.setFontColors(ink);
+  table.setFontWeights(weight);
+  table.setHorizontalAlignments(align);
+  table.setVerticalAlignment('middle');
+  table.setBorder(true, true, true, true, true, true, C.grid, SpreadsheetApp.BorderStyle.SOLID);
+
+  // เส้นหนาใต้แถวรวม และคั่นระหว่างเดือน ให้กวาดตาง่าย
+  sheet.getRange(SUMMARY_TOP + 1, 1, 1, nCols)
+       .setBorder(null, null, true, null, null, null, C.month, SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+  for (var i = 1; i < model.days.length; i++) {
+    if (model.days[i].date.slice(0, 7) !== model.days[i - 1].date.slice(0, 7)) {
+      sheet.getRange(SUMMARY_TOP + 2 + i, 1, 1, nCols)
+           .setBorder(true, null, null, null, null, null, C.month, SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+    }
+  }
+
+  sheet.setRowHeights(SUMMARY_TOP, values.length, 28);
+  sheet.setColumnWidth(1, 130);
+  sheet.setColumnWidth(2, 56);
+  if (model.players.length) sheet.setColumnWidths(3, model.players.length, 92);
+
+  // ตรึงหัวตาราง + แถวรวม + คอลัมน์วันที่ ให้เห็นตลอดเวลาเลื่อน (สำคัญบนมือถือ)
+  sheet.setFrozenRows(SUMMARY_TOP + 1);
+  sheet.setFrozenColumns(2);
 }
 
 /* ============================================================================

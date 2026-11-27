@@ -257,6 +257,24 @@ input[type="date"].field {
 
 /* การ์ดผู้เล่น — เว้นระยะด้านบนให้พ้นหัวเว็บตอนกดชื่อแล้วเลื่อนมาหา */
 .player-card { scroll-margin-top: calc(env(safe-area-inset-top) + 3.5rem + 0.75rem); }
+/* หัวการ์ดผู้เล่น = ปุ่มย่อ/ขยาย (ค่าเริ่มต้นย่อ — กันนิ้วลั่นโดนปุ่มเติมเงินตอนเลื่อนจอ) */
+.card-toggle {
+  display: flex; align-items: center; gap: 0.75rem;
+  width: 100%; text-align: left; cursor: pointer;
+  margin: -0.25rem 0; padding: 0.25rem 0;   /* พื้นที่กดเต็มหัวการ์ด */
+  color: inherit;
+}
+.card-caret {
+  flex-shrink: 0;
+  width: 36px; height: 36px; border-radius: 999px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--accent-wash); color: var(--pos-text);
+  transition: transform .18s;
+}
+.card-toggle[aria-expanded="true"] .card-caret { transform: rotate(180deg); }
+.card-toggle:active .card-caret { background: var(--accent); color: var(--accent-ink); }
+.player-card[data-open="true"] { border-color: var(--axis); }
+
 .card-flash { animation: card-flash 1.4s ease-out; }
 @keyframes card-flash {
   0%, 35% { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
